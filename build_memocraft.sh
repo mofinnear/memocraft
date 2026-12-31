@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SRC="$ROOT/Sources/main.swift"
-VERSION="${MEMOCRAFT_VERSION:-1.2.1}"
+VERSION="${MEMOCRAFT_VERSION:-1.3.0}"
 MODE="install"
 DIST_DIR="$ROOT/dist"
 

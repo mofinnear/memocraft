@@ -5,7 +5,7 @@ import ImageIO
 import SwiftUI
 import UniformTypeIdentifiers
 
-let MEMOCRAFT_VERSION = "1.2.1"
+let MEMOCRAFT_VERSION = "1.3.0"
 
 // MARK: - Localization (Auto / EN / 简体中文 / 繁體中文 / 日本語 / 한국어)
 
@@ -400,6 +400,7 @@ final class MemoStore: ObservableObject {
     }
     @Published var focusMode: Bool = false
     @Published var previewMode: Bool = false
+    @Published var showTagDrawer: Bool = false
     @Published var fontSize: CGFloat = 15.5
     @Published var saveError: String?
     @Published var language: AppLang {
@@ -1027,7 +1028,7 @@ struct MemoCraftRootView: View {
             HStack(spacing: 0) {
                 if !store.focusMode {
                     cardFeedPane
-                        .frame(width: 274)
+                        .frame(width: 286)
                         .background(palette.deskBg)
                 }
 
@@ -1039,12 +1040,12 @@ struct MemoCraftRootView: View {
             }
         }
         .preferredColorScheme(store.appearance.colorScheme)
-        .frame(minWidth: store.focusMode ? 540 : 900, minHeight: 600)
+        .frame(minWidth: store.focusMode ? 540 : 920, minHeight: 620)
     }
 
-    // MARK: Top Command Deck (Original Horizontal Pill Filter + Search + Actions)
+    // MARK: Top Command Deck (Clean 3-Scope Segmented Control + Compact Search & Actions)
     private var topCommandDeck: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 14) {
             // Brand mark
             HStack(spacing: 8) {
                 if let icnsURL = Bundle.main.url(forResource: "MemoCraft", withExtension: "icns"),
@@ -1063,25 +1064,43 @@ struct MemoCraftRootView: View {
                     .foregroundColor(palette.textPrimary)
             }
 
-            // Horizontal scope & #tag pills (replaces traditional narrow left sidebar)
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    scopePill(L.t("all_notes"), icon: "tray.full", count: store.notes.filter { !$0.isTrashed }.count, target: .all)
-                    scopePill(L.t("pinned"), icon: "pin.fill", count: store.notes.filter { !$0.isTrashed && $0.isPinned }.count, target: .pinned)
-                    scopePill(L.t("trash"), icon: "trash", count: store.notes.filter(\.isTrashed).count, target: .trash)
+            // Clean segmented core scopes (All / Pinned / Trash) — no sprawling tag pills in the header!
+            HStack(spacing: 2) {
+                segmentedScopeBtn(L.t("all_notes"), icon: "tray.full", count: store.notes.filter { !$0.isTrashed }.count, target: .all)
+                segmentedScopeBtn(L.t("pinned"), icon: "pin.fill", count: store.notes.filter { !$0.isTrashed && $0.isPinned }.count, target: .pinned)
+                segmentedScopeBtn(L.t("trash"), icon: "trash", count: store.notes.filter(\.isTrashed).count, target: .trash)
+            }
+            .padding(3)
+            .background(palette.pillBg)
+            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
 
-                    if !store.allTags.isEmpty {
-                        Rectangle().fill(palette.border).frame(width: 1, height: 14).padding(.horizontal, 2)
-                        ForEach(store.allTags, id: \.tag) { item in
-                            scopePill("#\(item.tag)", icon: nil, count: item.count, target: .tag(item.tag))
-                        }
+            // Active #tag filter chip (only appears when filtering by a tag, with one-click clear)
+            if case .tag(let activeTag) = store.filter {
+                HStack(spacing: 5) {
+                    Image(systemName: "number")
+                        .font(.system(size: 10, weight: .bold))
+                    Text(activeTag)
+                        .font(.system(size: 12, weight: .semibold))
+                        .lineLimit(1)
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.15)) { store.filter = .all }
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 11))
+                            .opacity(0.75)
                     }
+                    .buttonStyle(.plain)
                 }
+                .foregroundColor(palette.accent)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(palette.pillActiveBg)
+                .clipShape(Capsule())
             }
 
-            Spacer(minLength: 8)
+            Spacer(minLength: 10)
 
-            // Search pill
+            // Search field with clear button
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 11))
@@ -1089,14 +1108,24 @@ struct MemoCraftRootView: View {
                 TextField(L.t("search_notes"), text: $store.searchQuery)
                     .textFieldStyle(.plain)
                     .font(.system(size: 12))
+                if !store.searchQuery.isEmpty {
+                    Button {
+                        store.searchQuery = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 11))
+                            .foregroundColor(palette.textSecondary.opacity(0.7))
+                    }
+                    .buttonStyle(.plain)
+                }
             }
             .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .frame(width: 180)
+            .padding(.vertical, 5.5)
+            .frame(width: 196)
             .background(palette.pillBg)
-            .clipShape(Capsule())
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
 
-            // Primary New Note pill button
+            // Primary New Note button
             Button {
                 store.createNewNote()
             } label: {
@@ -1108,9 +1137,9 @@ struct MemoCraftRootView: View {
                 }
                 .foregroundColor(.white)
                 .padding(.horizontal, 12)
-                .padding(.vertical, 5.5)
+                .padding(.vertical, 6)
                 .background(palette.accent)
-                .clipShape(Capsule())
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
             .buttonStyle(.plain)
             .help(L.t("new_note") + " (⌘N)")
@@ -1136,65 +1165,70 @@ struct MemoCraftRootView: View {
                 Button(L.t("open_folder")) { store.revealNotesFolder() }
             } label: {
                 Image(systemName: "slider.horizontal.3")
-                    .font(.system(size: 13))
+                    .font(.system(size: 12.5))
                     .foregroundColor(palette.textSecondary)
                     .frame(width: 28, height: 28)
                     .background(palette.pillBg)
-                    .clipShape(Circle())
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
             .menuStyle(.borderlessButton)
             .fixedSize()
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 10)
+        .padding(.vertical, 9)
         .background(palette.headerBg)
     }
 
-    private func scopePill(_ title: String, icon: String?, count: Int, target: NoteScope) -> some View {
+    private func segmentedScopeBtn(_ title: String, icon: String, count: Int, target: NoteScope) -> some View {
         let active = store.filter == target
         return Button {
-            store.filter = target
-            if let first = store.filteredNotes.first {
-                store.selectedNoteId = first.id
+            withAnimation(.easeInOut(duration: 0.15)) {
+                store.filter = target
+                if let first = store.filteredNotes.first {
+                    store.selectedNoteId = first.id
+                }
             }
         } label: {
             HStack(spacing: 5) {
-                if let icon = icon {
-                    Image(systemName: icon)
-                        .font(.system(size: 10.5))
-                }
+                Image(systemName: icon)
+                    .font(.system(size: 10.5))
                 Text(title)
                     .font(.system(size: 12, weight: active ? .semibold : .medium))
                 if count > 0 {
                     Text("\(count)")
-                        .font(.system(size: 10))
-                        .opacity(0.75)
+                        .font(.system(size: 10, weight: .medium))
+                        .opacity(active ? 0.85 : 0.6)
                         .monospacedDigit()
                 }
             }
             .foregroundColor(active ? palette.accent : palette.textSecondary)
             .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background(active ? palette.pillActiveBg : palette.pillBg)
-            .clipShape(Capsule())
+            .padding(.vertical, 4.5)
+            .background(active ? palette.cardBg : Color.clear)
+            .clipShape(RoundedRectangle(cornerRadius: 6.5, style: .continuous))
+            .shadow(color: active ? palette.cardShadow : .clear, radius: 2, x: 0, y: 1)
         }
         .buttonStyle(.plain)
     }
 
-    // MARK: Left Pane - Floating Card Feed
+    // MARK: Left Pane - Collapsible Tag Drawer + Clean Card Feed
     private var cardFeedPane: some View {
         VStack(spacing: 0) {
-            if case .trash = store.filter, !store.filteredNotes.isEmpty {
-                HStack {
-                    Spacer()
-                    Button(L.t("empty_trash")) {
-                        store.emptyTrash()
+            if case .trash = store.filter {
+                if !store.filteredNotes.isEmpty {
+                    HStack {
+                        Spacer()
+                        Button(L.t("empty_trash")) {
+                            store.emptyTrash()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.mini)
+                    .padding(.horizontal, 14)
+                    .padding(.top, 10)
                 }
-                .padding(.horizontal, 14)
-                .padding(.top, 10)
+            } else if !store.allTags.isEmpty {
+                tagDrawerSection
             }
 
             if store.filteredNotes.isEmpty {
@@ -1213,17 +1247,110 @@ struct MemoCraftRootView: View {
                 }
             } else {
                 ScrollView {
-                    LazyVStack(spacing: 10) {
+                    LazyVStack(spacing: 8) {
                         ForEach(store.filteredNotes) { note in
                             noteCard(note)
                         }
                     }
                     .padding(.leading, 14)
                     .padding(.trailing, 4)
-                    .padding(.vertical, 14)
+                    .padding(.vertical, 12)
                 }
             }
         }
+    }
+
+    private var tagDrawerSection: some View {
+        VStack(spacing: 0) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.18)) {
+                    store.showTagDrawer.toggle()
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: store.showTagDrawer ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 9.5, weight: .bold))
+                        .foregroundColor(palette.textSecondary)
+                        .frame(width: 12)
+                    Image(systemName: "tag")
+                        .font(.system(size: 10.5))
+                        .foregroundColor(palette.accent)
+                    Text("Tags")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundColor(palette.textPrimary)
+                    Text("\(store.allTags.count)")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundColor(palette.textSecondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1)
+                        .background(palette.pillBg)
+                        .clipShape(Capsule())
+                        .monospacedDigit()
+                    Spacer()
+                    if case .tag(let current) = store.filter {
+                        Text("#\(current)")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundColor(palette.accent)
+                            .lineLimit(1)
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if store.showTagDrawer {
+                ScrollView {
+                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
+                        ForEach(store.allTags, id: \.tag) { item in
+                            let isSelected: Bool = {
+                                if case .tag(let t) = store.filter { return t == item.tag }
+                                return false
+                            }()
+                            Button {
+                                withAnimation(.easeInOut(duration: 0.15)) {
+                                    store.filter = isSelected ? .all : .tag(item.tag)
+                                }
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Text("#\(item.tag)")
+                                        .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
+                                        .lineLimit(1)
+                                    Spacer(minLength: 2)
+                                    Text("\(item.count)")
+                                        .font(.system(size: 9.5))
+                                        .opacity(0.7)
+                                        .monospacedDigit()
+                                }
+                                .foregroundColor(isSelected ? palette.accent : palette.textSecondary)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 5)
+                                .background(isSelected ? palette.pillActiveBg : palette.cardBg.opacity(0.75))
+                                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        .stroke(isSelected ? palette.cardSelectedBorder : palette.border.opacity(0.6), lineWidth: 1)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, 10)
+                }
+                .frame(maxHeight: 168)
+            }
+        }
+        .background(palette.headerBg.opacity(0.55))
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(palette.border, lineWidth: 1)
+        )
+        .padding(.leading, 14)
+        .padding(.trailing, 4)
+        .padding(.top, 12)
     }
 
     private func noteCard(_ note: MemoNote) -> some View {
@@ -1256,24 +1383,38 @@ struct MemoCraftRootView: View {
                     .foregroundColor(palette.textSecondary.opacity(0.8))
                 Spacer()
                 if let firstTag = note.tags.first {
-                    Text("#\(firstTag)")
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.15)) {
+                            store.filter = .tag(firstTag)
+                        }
+                    } label: {
+                        Text("#\(firstTag)")
+                            .font(.system(size: 9.5, weight: .medium))
+                            .foregroundColor(palette.accent)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1.5)
+                            .background(palette.pillActiveBg)
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+                if note.tags.count > 1 {
+                    Text("+\(note.tags.count - 1)")
                         .font(.system(size: 9.5, weight: .medium))
-                        .foregroundColor(palette.accent)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 1.5)
-                        .background(palette.pillActiveBg)
-                        .clipShape(Capsule())
+                        .foregroundColor(palette.textSecondary.opacity(0.75))
+                        .monospacedDigit()
                 }
             }
         }
-        .padding(12)
-        .background(palette.cardBg)
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(selected ? palette.cardBg : palette.cardBg.opacity(0.68))
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(selected ? palette.cardSelectedBorder : palette.border, lineWidth: selected ? 1.6 : 1)
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(selected ? palette.cardSelectedBorder : palette.border.opacity(0.6), lineWidth: selected ? 1.5 : 0.8)
         )
-        .shadow(color: palette.cardShadow, radius: selected ? 8 : 3, x: 0, y: 2)
+        .shadow(color: selected ? palette.cardShadow : .clear, radius: 6, x: 0, y: 2)
         .contentShape(Rectangle())
         .onTapGesture {
             store.selectedNoteId = note.id
@@ -1322,9 +1463,22 @@ struct MemoCraftRootView: View {
                     Text("·")
                         .foregroundColor(palette.textSecondary.opacity(0.45))
 
-                    Text(L.t("saved"))
-                        .font(.system(size: 11))
-                        .foregroundColor(palette.textSecondary.opacity(0.8))
+                    if let err = store.saveError {
+                        HStack(spacing: 4) {
+                            Circle().fill(Color.orange).frame(width: 6, height: 6)
+                            Text(err)
+                                .font(.system(size: 11))
+                                .foregroundColor(.orange)
+                                .lineLimit(1)
+                        }
+                    } else {
+                        HStack(spacing: 4) {
+                            Circle().fill(Color.green.opacity(0.8)).frame(width: 5.5, height: 5.5)
+                            Text(L.t("saved"))
+                                .font(.system(size: 11))
+                                .foregroundColor(palette.textSecondary.opacity(0.8))
+                        }
+                    }
                 }
 
                 Spacer()
