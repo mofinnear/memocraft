@@ -1,0 +1,9 @@
+.DS_Store
+._*
+.build/
+dist/
+*.dmg
+DerivedData/
+__pycache__/
+*.pyc
+assets/MemoCraft.icns
