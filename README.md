@@ -1,7 +1,7 @@
 # MemoCraft
 
 [![macOS 13+ Universal](https://img.shields.io/badge/macOS-13.0%2B%20Universal-3B82F6?logo=apple)](https://github.com/mofinnear/memocraft/releases)
-[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+[![License: AEL-1.0](https://img.shields.io/badge/License-AEL--1.0-2ea44f)](LICENSE)
 
 **Lightweight native macOS Markdown memo & `#tag` note app** with instant local storage, image paste & drag-and-drop attachments, and a distraction-free Arctic Desk layout.
 
@@ -58,4 +58,4 @@ Requires macOS 13.0+ with Xcode Command Line Tools (`swiftc`, `lipo`, `sips`, `i
 - **Bundle ID**: `io.github.mofinnear.memocraft`
 - **Architecture**: Universal (`arm64` + `x86_64`), `LSMinimumSystemVersion = 13.0`
 - **Release Assets**: `memocraft-<version>-macos-universal.dmg`, `SHA256SUMS.txt`
-- **License**: MIT
+- **License**: [AEL-1.0](https://github.com/mofinnear/ai-equilibrium-license) (see [LICENSE](LICENSE))
