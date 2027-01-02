@@ -668,7 +668,7 @@ final class MemoStore: ObservableObject {
                 let currentMtime = attrs[.modificationDate] as? Date
                 let isExternallyModified: Bool = {
                     if let recorded = note.diskMtime, let onDisk = currentMtime {
-                        return onDisk > recorded
+                        return onDisk != recorded
                     }
                     return note.diskMtime == nil
                 }()
@@ -845,7 +845,7 @@ final class MemoStore: ObservableObject {
         return resolved
     }
 
-    /// Strict attachment resolver for orphan cleanup: must be a pure single-level file inside `<notesDir>/attachments/` and not a symlink.
+    /// Strict attachment resolver for orphan cleanup: must be a pure single-level regular file inside a non-symlink `<notesDir>/attachments/`.
     func resolveSafeAttachmentURL(_ relPath: String) -> URL? {
         guard relPath.hasPrefix("attachments/") else { return nil }
         let filename = String(relPath.dropFirst("attachments/".count))
@@ -857,12 +857,20 @@ final class MemoStore: ObservableObject {
               !filename.hasPrefix(".") else {
             return nil
         }
+        // Reject if the attachments directory itself is a symlink.
+        if isSymbolicLink(at: attachmentsDir) { return nil }
         let candidate = notesDir.appendingPathComponent(relPath)
         if isSymbolicLink(at: candidate) { return nil }
         let resolved = candidate.resolvingSymlinksInPath().standardizedFileURL
         let attBase = attachmentsDir.resolvingSymlinksInPath().standardizedFileURL.path
         guard resolved.path.hasPrefix(attBase + "/"),
               resolved.deletingLastPathComponent().path == attBase else {
+            return nil
+        }
+        // Only allow deleting regular files, never directories or special nodes.
+        if let attrs = try? FileManager.default.attributesOfItem(atPath: resolved.path),
+           let ftype = attrs[.type] as? FileAttributeType,
+           ftype != .typeRegular {
             return nil
         }
         return resolved
