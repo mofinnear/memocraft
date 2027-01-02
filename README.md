@@ -12,7 +12,7 @@
 ## Features / 核心特性
 
 - **Original Arctic Desk Layout（原创冰川桌面双栏布局）**：顶部 `#标签` 胶囊筛选栏 + 紧凑笔记卡片列 + 悬浮宣纸编辑区，支持亮色/暗色自适应与一键专注模式（`⌘\`）。
-- **Instant Plain-Text Storage（纯文本实时原子落盘）**：所有笔记以标准 `.md` 实时保存在 `~/Documents/MemoCraft`，退出/切窗自动全量 flush，永不丢字、永不锁定数据。
+- **Instant Plain-Text Storage（纯文本实时原子落盘）**：所有笔记以标准 `.md` 实时保存在 `~/Documents/MemoCraft`，退出/切窗自动全量 flush，原子自动保存防丢字、不锁定数据。
 - **Clipboard Screenshot & Image Attachments（截图粘贴与拖拽插图）**：支持 `⌘V` 直接粘贴剪贴板截图/网页图片、拖拽图片文件或 `⇧⌘I` 选择插图，自动归档到 `attachments/` 并带降采样缩略图条与孤儿附件自动清理。
 - **Smart `#tag` & Live Markdown Preview（智能标签与实时预览）**：自动跳过代码块、纯数字与十六进制颜色值，支持 `⇧⌘P` 切换 Markdown 预览、全文即时搜索、置顶与回收站，内置 5 国语言（English / 简体中文 / 繁體中文 / 日本語 / 한국어）。
 
@@ -56,6 +56,7 @@ Requires macOS 13.0+ with Xcode Command Line Tools (`swiftc`, `lipo`, `sips`, `i
 ## ArtCraft Launcher Community Metadata
 
 - **Bundle ID**: `io.github.mofinnear.memocraft`
+- **Version**: `1.3.1`
 - **Architecture**: Universal (`arm64` + `x86_64`), `LSMinimumSystemVersion = 13.0`
 - **Release Assets**: `memocraft-<version>-macos-universal.dmg`, `SHA256SUMS.txt`
 - **License**: [AEL-1.0](https://github.com/mofinnear/ai-equilibrium-license) (see [LICENSE](LICENSE))

@@ -5,7 +5,7 @@ import ImageIO
 import SwiftUI
 import UniformTypeIdentifiers
 
-let MEMOCRAFT_VERSION = "1.3.0"
+let MEMOCRAFT_VERSION = "1.3.1"
 
 // MARK: - Localization (Auto / EN / 简体中文 / 繁體中文 / 日本語 / 한국어)
 
@@ -76,6 +76,9 @@ struct Str {
                 "theme_light": "Arctic Paper",
                 "theme_dark": "Polar Night",
                 "theme_system": "System",
+                "appearance": "Appearance",
+                "language": "Language",
+                "tags": "Tags",
                 "welcome_body": """
 # Welcome to MemoCraft
 
@@ -116,6 +119,9 @@ A fast, local-first macOS note studio crafted for effortless everyday writing �
                 "theme_light": "雪原霜白",
                 "theme_dark": "极夜冰蓝",
                 "theme_system": "跟随系统",
+                "appearance": "外观",
+                "language": "语言",
+                "tags": "标签",
                 "welcome_body": """
 # 欢迎使用 MemoCraft 轻笺
 
@@ -156,6 +162,9 @@ A fast, local-first macOS note studio crafted for effortless everyday writing �
                 "theme_light": "雪原霜白",
                 "theme_dark": "極夜冰藍",
                 "theme_system": "跟隨系統",
+                "appearance": "外觀",
+                "language": "語言",
+                "tags": "標籤",
                 "welcome_body": "# 歡迎使用 MemoCraft 輕箋\n\n打開即寫，支援 `#標籤` 頂部篩選、貼上截圖與純淨單頁模式。 #歡迎 #靈感\n",
             ],
             .ja: [
@@ -187,6 +196,9 @@ A fast, local-first macOS note studio crafted for effortless everyday writing �
                 "theme_light": "アークティック白",
                 "theme_dark": "ポーラーナイト",
                 "theme_system": "システム",
+                "appearance": "外観",
+                "language": "言語",
+                "tags": "タグ",
                 "welcome_body": "# MemoCraft へようこそ\n\n開いてすぐ書けるネイティブ軽量ノート。`#タグ` の即時フィルタやスクリーンショット貼り付け (`⌘V`) に対応。 #ようこそ #メモ\n",
             ],
             .ko: [
@@ -218,6 +230,9 @@ A fast, local-first macOS note studio crafted for effortless everyday writing �
                 "theme_light": "아크틱 페이퍼",
                 "theme_dark": "폴라 나이트",
                 "theme_system": "시스템",
+                "appearance": "화면 스타일",
+                "language": "언어",
+                "tags": "태그",
                 "welcome_body": "# MemoCraft 시작하기\n\n열자마자 바로 기록하는 네이티브 경량 노트. `#태그` 필터와 스크린샷 붙여넣기(`⌘V`)를 지원합니다. #환영 #메모\n",
             ],
         ]
@@ -289,6 +304,7 @@ struct MemoNote: Identifiable, Codable, Equatable {
     var isPinned: Bool
     var isTrashed: Bool
     var filename: String
+    var diskMtime: Date? = nil
 
     var title: String {
         let lines = content.components(separatedBy: .newlines)
@@ -390,6 +406,7 @@ final class MemoStore: ObservableObject {
             if let prev = oldValue, prev != selectedNoteId {
                 flushSave(for: prev)
             }
+            syncSaveError()
         }
     }
     @Published var filter: NoteScope = .all {
@@ -403,6 +420,8 @@ final class MemoStore: ObservableObject {
     @Published var showTagDrawer: Bool = false
     @Published var fontSize: CGFloat = 15.5
     @Published var saveError: String?
+    @Published private(set) var dirtyNoteIds: Set<UUID> = []
+    @Published private(set) var saveErrors: [UUID: String] = [:]
     @Published var language: AppLang {
         didSet { UserDefaults.standard.set(language.rawValue, forKey: "memocraft.lang") }
     }
@@ -447,16 +466,19 @@ final class MemoStore: ObservableObject {
             for url in files where (url.pathExtension.lowercased() == "md" || url.pathExtension.lowercased() == "txt") && !url.lastPathComponent.hasPrefix(".") {
                 guard let content = try? String(contentsOf: url, encoding: .utf8) else { continue }
                 let vals = try? url.resourceValues(forKeys: [.contentModificationDateKey, .creationDateKey])
+                let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
+                let mtime = (attrs?[.modificationDate] as? Date) ?? vals?.contentModificationDate
                 let stem = url.deletingPathExtension().lastPathComponent
                 let id = UUID(uuidString: stem) ?? deterministicUUID(from: url.lastPathComponent)
                 loaded.append(MemoNote(
                     id: id,
                     content: content,
                     createdAt: vals?.creationDate ?? Date(),
-                    updatedAt: vals?.contentModificationDate ?? Date(),
+                    updatedAt: mtime ?? Date(),
                     isPinned: meta.pinnedIds.contains(id),
                     isTrashed: meta.trashedIds.contains(id),
-                    filename: url.lastPathComponent
+                    filename: url.lastPathComponent,
+                    diskMtime: mtime
                 ))
             }
         }
@@ -565,16 +587,18 @@ final class MemoStore: ObservableObject {
             updatedAt: now,
             isPinned: pin,
             isTrashed: false,
-            filename: "\(id.uuidString).md"
+            filename: "\(id.uuidString).md",
+            diskMtime: nil
         )
         notes.insert(note, at: 0)
         notes = sortNotes(notes)
+        dirtyNoteIds.insert(id)
         if case .trash = filter { filter = .all }
         selectedNoteId = id
         previewMode = false
-        writeNoteToDisk(note)
+        writeNoteToDisk(noteId: id)
         saveMeta()
-        return note
+        return notes.first(where: { $0.id == id }) ?? note
     }
 
     func updateContent(for id: UUID, newContent: String) {
@@ -582,12 +606,12 @@ final class MemoStore: ObservableObject {
         if notes[idx].content == newContent { return }
         notes[idx].content = newContent
         notes[idx].updatedAt = Date()
-        let updated = notes[idx]
+        dirtyNoteIds.insert(id)
 
         saveWorkItems[id]?.cancel()
         let work = DispatchWorkItem { [weak self] in
             self?.saveWorkItems.removeValue(forKey: id)
-            self?.writeNoteToDisk(updated)
+            self?.writeNoteToDisk(noteId: id)
         }
         saveWorkItems[id] = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: work)
@@ -596,9 +620,8 @@ final class MemoStore: ObservableObject {
     func flushSave(for id: UUID) {
         saveWorkItems[id]?.cancel()
         saveWorkItems.removeValue(forKey: id)
-        if let note = notes.first(where: { $0.id == id }) {
-            writeNoteToDisk(note)
-        }
+        guard dirtyNoteIds.contains(id) else { return }
+        writeNoteToDisk(noteId: id)
     }
 
     func flushAll() {
@@ -606,18 +629,69 @@ final class MemoStore: ObservableObject {
         for id in pendingIds {
             flushSave(for: id)
         }
-        if let sel = selectedNoteId {
-            flushSave(for: sel)
+        for id in Array(dirtyNoteIds) {
+            flushSave(for: id)
         }
     }
 
-    private func writeNoteToDisk(_ note: MemoNote) {
+    private func syncSaveError() {
+        if let sel = selectedNoteId, let err = saveErrors[sel] {
+            saveError = err
+        } else {
+            saveError = saveErrors.values.first
+        }
+    }
+
+    private func makeConflictBackupURL(for url: URL) -> URL {
+        let stem = url.deletingPathExtension().lastPathComponent
+        let ext = url.pathExtension.isEmpty ? "md" : url.pathExtension
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyyMMdd-HHmmss"
+        let ts = formatter.string(from: Date())
+        var candidate = notesDir.appendingPathComponent("\(stem).conflict-\(ts).\(ext)")
+        var seq = 1
+        while FileManager.default.fileExists(atPath: candidate.path) {
+            candidate = notesDir.appendingPathComponent("\(stem).conflict-\(ts)-\(seq).\(ext)")
+            seq += 1
+        }
+        return candidate
+    }
+
+    private func writeNoteToDisk(noteId id: UUID) {
+        guard dirtyNoteIds.contains(id),
+              let idx = notes.firstIndex(where: { $0.id == id }) else { return }
+        let note = notes[idx]
         let url = notesDir.appendingPathComponent(note.filename)
         do {
+            if FileManager.default.fileExists(atPath: url.path) {
+                let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
+                let currentMtime = attrs[.modificationDate] as? Date
+                let isExternallyModified: Bool = {
+                    if let recorded = note.diskMtime, let onDisk = currentMtime {
+                        return onDisk > recorded
+                    }
+                    return note.diskMtime == nil
+                }()
+                if isExternallyModified {
+                    let diskContent = try? String(contentsOf: url, encoding: .utf8)
+                    if diskContent != note.content {
+                        let backupURL = makeConflictBackupURL(for: url)
+                        try FileManager.default.copyItem(at: url, to: backupURL)
+                    }
+                }
+            }
+
             try note.content.write(to: url, atomically: true, encoding: .utf8)
-            if saveError != nil { saveError = nil }
+            let newAttrs = try? FileManager.default.attributesOfItem(atPath: url.path)
+            if let freshIdx = notes.firstIndex(where: { $0.id == id }) {
+                notes[freshIdx].diskMtime = (newAttrs?[.modificationDate] as? Date) ?? Date()
+            }
+            dirtyNoteIds.remove(id)
+            saveErrors.removeValue(forKey: id)
+            syncSaveError()
         } catch {
-            saveError = error.localizedDescription
+            saveErrors[id] = error.localizedDescription
+            syncSaveError()
         }
     }
 
@@ -648,7 +722,7 @@ final class MemoStore: ObservableObject {
         let remainingRefs = Set(notes.flatMap(\.imagePaths))
         let candidates = Set(removedNotes.flatMap(\.imagePaths)).subtracting(remainingRefs)
         for rel in candidates {
-            guard rel.hasPrefix("attachments/"), let url = resolveSafeImageURL(rel) else { continue }
+            guard let url = resolveSafeAttachmentURL(rel) else { continue }
             if FileManager.default.fileExists(atPath: url.path) {
                 try? FileManager.default.trashItem(at: url, resultingItemURL: nil)
             }
@@ -656,27 +730,58 @@ final class MemoStore: ObservableObject {
     }
 
     func deletePermanently(_ id: UUID) {
-        flushSave(for: id)
+        saveWorkItems[id]?.cancel()
+        saveWorkItems.removeValue(forKey: id)
         guard let idx = notes.firstIndex(where: { $0.id == id }) else { return }
-        let note = notes.remove(at: idx)
+        let note = notes[idx]
         let url = notesDir.appendingPathComponent(note.filename)
-        try? FileManager.default.trashItem(at: url, resultingItemURL: nil)
+        if FileManager.default.fileExists(atPath: url.path) {
+            do {
+                try FileManager.default.trashItem(at: url, resultingItemURL: nil)
+            } catch {
+                saveErrors[id] = error.localizedDescription
+                syncSaveError()
+                return
+            }
+        }
+        notes.remove(at: idx)
+        dirtyNoteIds.remove(id)
+        saveErrors.removeValue(forKey: id)
         cleanupOrphanAttachments(removedNotes: [note])
         saveMeta()
         reconcileSelection()
+        syncSaveError()
     }
 
     func emptyTrash() {
         flushAll()
         let trashed = notes.filter(\.isTrashed)
+        var removedNotes: [MemoNote] = []
+        var removedIds = Set<UUID>()
         for n in trashed {
             let url = notesDir.appendingPathComponent(n.filename)
-            try? FileManager.default.trashItem(at: url, resultingItemURL: nil)
+            if FileManager.default.fileExists(atPath: url.path) {
+                do {
+                    try FileManager.default.trashItem(at: url, resultingItemURL: nil)
+                } catch {
+                    saveErrors[n.id] = error.localizedDescription
+                    continue
+                }
+            }
+            removedNotes.append(n)
+            removedIds.insert(n.id)
+            dirtyNoteIds.remove(n.id)
+            saveErrors.removeValue(forKey: n.id)
+            saveWorkItems[n.id]?.cancel()
+            saveWorkItems.removeValue(forKey: n.id)
         }
-        notes.removeAll(where: \.isTrashed)
-        cleanupOrphanAttachments(removedNotes: trashed)
-        saveMeta()
-        reconcileSelection()
+        if !removedIds.isEmpty {
+            notes.removeAll { removedIds.contains($0.id) }
+            cleanupOrphanAttachments(removedNotes: removedNotes)
+            saveMeta()
+            reconcileSelection()
+        }
+        syncSaveError()
     }
 
     func openExternalFile() {
@@ -714,19 +819,52 @@ final class MemoStore: ObservableObject {
     }
 
     func resolveImageURL(_ relPath: String) -> URL {
-        if relPath.hasPrefix("/") { return URL(fileURLWithPath: relPath).standardizedFileURL }
-        return notesDir.appendingPathComponent(relPath).standardizedFileURL
+        if relPath.hasPrefix("/") { return URL(fileURLWithPath: relPath).resolvingSymlinksInPath().standardizedFileURL }
+        return notesDir.appendingPathComponent(relPath).resolvingSymlinksInPath().standardizedFileURL
     }
 
-    /// Strict sandboxed image URL resolver that prevents `../` traversal outside `notesDir` or remote URLs.
+    private func isSymbolicLink(at url: URL) -> Bool {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let type = attrs[.type] as? FileAttributeType else {
+            return false
+        }
+        return type == .typeSymbolicLink
+    }
+
+    /// Strict sandboxed image URL resolver that prevents `../` traversal outside `notesDir`, symlinks, or remote URLs.
     func resolveSafeImageURL(_ relPath: String) -> URL? {
         let lower = relPath.lowercased()
-        if lower.hasPrefix("http://") || lower.hasPrefix("https://") || lower.hasPrefix("file://") {
+        if relPath.isEmpty || relPath.hasPrefix("/") || lower.hasPrefix("http://") || lower.hasPrefix("https://") || lower.hasPrefix("file://") {
             return nil
         }
-        let resolved = resolveImageURL(relPath)
-        let base = notesDir.standardizedFileURL.path
+        let candidate = notesDir.appendingPathComponent(relPath)
+        if isSymbolicLink(at: candidate) { return nil }
+        let resolved = candidate.resolvingSymlinksInPath().standardizedFileURL
+        let base = notesDir.resolvingSymlinksInPath().standardizedFileURL.path
         guard resolved.path.hasPrefix(base + "/") else { return nil }
+        return resolved
+    }
+
+    /// Strict attachment resolver for orphan cleanup: must be a pure single-level file inside `<notesDir>/attachments/` and not a symlink.
+    func resolveSafeAttachmentURL(_ relPath: String) -> URL? {
+        guard relPath.hasPrefix("attachments/") else { return nil }
+        let filename = String(relPath.dropFirst("attachments/".count))
+        guard !filename.isEmpty,
+              !filename.contains("/"),
+              !filename.contains("\\"),
+              filename != ".",
+              filename != "..",
+              !filename.hasPrefix(".") else {
+            return nil
+        }
+        let candidate = notesDir.appendingPathComponent(relPath)
+        if isSymbolicLink(at: candidate) { return nil }
+        let resolved = candidate.resolvingSymlinksInPath().standardizedFileURL
+        let attBase = attachmentsDir.resolvingSymlinksInPath().standardizedFileURL.path
+        guard resolved.path.hasPrefix(attBase + "/"),
+              resolved.deletingLastPathComponent().path == attBase else {
+            return nil
+        }
         return resolved
     }
 
@@ -746,20 +884,131 @@ final class MemoStore: ObservableObject {
         return img
     }
 
-    func saveImageAttachment(_ image: NSImage) -> String? {
-        guard let tiff = image.tiffRepresentation,
-              let rep = NSBitmapImageRep(data: tiff),
-              let pngData = rep.representation(using: .png, properties: [:]) else {
+    nonisolated static func extractCGImage(from image: NSImage, maxPixel: Int = 4096) -> CGImage? {
+        if let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+            return cg
+        }
+        let size = image.size
+        guard size.width > 0, size.height > 0 else { return nil }
+        let maxDim = max(size.width, size.height)
+        let scale = maxDim > CGFloat(maxPixel) ? CGFloat(maxPixel) / maxDim : 1.0
+        let w = max(1, Int((size.width * scale).rounded()))
+        let h = max(1, Int((size.height * scale).rounded()))
+        guard let ctx = CGContext(
+            data: nil,
+            width: w,
+            height: h,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
+        image.draw(in: NSRect(x: 0, y: 0, width: w, height: h), from: .zero, operation: .copy, fraction: 1.0)
+        NSGraphicsContext.restoreGraphicsState()
+        return ctx.makeImage()
+    }
+
+    nonisolated static func resizeAndEncodePNG(cgImage: CGImage, maxPixel: Int = 4096) -> Data? {
+        let w = cgImage.width
+        let h = cgImage.height
+        guard w > 0, h > 0 else { return nil }
+        let targetCG: CGImage
+        let maxDim = max(w, h)
+        if maxDim > maxPixel {
+            let scale = CGFloat(maxPixel) / CGFloat(maxDim)
+            let nw = max(1, Int((CGFloat(w) * scale).rounded()))
+            let nh = max(1, Int((CGFloat(h) * scale).rounded()))
+            let cs = (cgImage.colorSpace?.model == .rgb ? cgImage.colorSpace : nil) ?? CGColorSpaceCreateDeviceRGB()
+            guard let ctx = CGContext(
+                data: nil,
+                width: nw,
+                height: nh,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: cs,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else { return nil }
+            ctx.interpolationQuality = .high
+            ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: nw, height: nh))
+            guard let scaled = ctx.makeImage() else { return nil }
+            targetCG = scaled
+        } else {
+            targetCG = cgImage
+        }
+        let out = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(out as CFMutableData, UTType.png.identifier as CFString, 1, nil) else {
             return nil
         }
-        try? FileManager.default.createDirectory(at: attachmentsDir, withIntermediateDirectories: true)
+        CGImageDestinationAddImage(dest, targetCG, nil)
+        guard CGImageDestinationFinalize(dest) else { return nil }
+        return out as Data
+    }
+
+    nonisolated static func downscaleAndEncodePNG(imageData: Data, maxPixel: Int = 4096) -> Data? {
+        guard let src = CGImageSourceCreateWithData(imageData as CFData, nil) else { return nil }
+        let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any]
+        let pw = (props?[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue ?? 0
+        let ph = (props?[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue ?? 0
+        let cg: CGImage?
+        if max(pw, ph) > maxPixel {
+            let opts: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: maxPixel,
+            ]
+            cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary)
+        } else {
+            cg = CGImageSourceCreateImageAtIndex(src, 0, nil)
+        }
+        guard let validCG = cg else { return nil }
+        return resizeAndEncodePNG(cgImage: validCG, maxPixel: maxPixel)
+    }
+
+    nonisolated private static func writePNGData(_ pngData: Data, toAttachmentsDir attDir: URL) -> String? {
+        try? FileManager.default.createDirectory(at: attDir, withIntermediateDirectories: true)
         let name = "img-\(UUID().uuidString.lowercased()).png"
-        let dest = attachmentsDir.appendingPathComponent(name)
+        let dest = attDir.appendingPathComponent(name)
         do {
             try pngData.write(to: dest, options: .atomic)
             return "attachments/\(name)"
         } catch {
             return nil
+        }
+    }
+
+    func saveImageAttachment(_ image: NSImage, maxPixel: Int = 4096) -> String? {
+        guard let cg = Self.extractCGImage(from: image, maxPixel: maxPixel),
+              let pngData = Self.resizeAndEncodePNG(cgImage: cg, maxPixel: maxPixel) else {
+            return nil
+        }
+        return Self.writePNGData(pngData, toAttachmentsDir: attachmentsDir)
+    }
+
+    func saveImageAttachmentAsync(_ image: NSImage, maxPixel: Int = 4096, completion: @escaping @MainActor (String?) -> Void) {
+        guard let cg = Self.extractCGImage(from: image, maxPixel: maxPixel) else {
+            completion(nil)
+            return
+        }
+        let attDir = attachmentsDir
+        DispatchQueue.global(qos: .userInitiated).async {
+            let rel = Self.resizeAndEncodePNG(cgImage: cg, maxPixel: maxPixel)
+                .flatMap { Self.writePNGData($0, toAttachmentsDir: attDir) }
+            DispatchQueue.main.async {
+                completion(rel)
+            }
+        }
+    }
+
+    func saveImageDataAsync(_ data: Data, maxPixel: Int = 4096, completion: @escaping @MainActor (String?) -> Void) {
+        let attDir = attachmentsDir
+        DispatchQueue.global(qos: .userInitiated).async {
+            let rel = Self.downscaleAndEncodePNG(imageData: data, maxPixel: maxPixel)
+                .flatMap { Self.writePNGData($0, toAttachmentsDir: attDir) }
+            DispatchQueue.main.async {
+                completion(rel)
+            }
         }
     }
 
@@ -778,14 +1027,18 @@ final class MemoStore: ObservableObject {
         return saveImageAttachment(img)
     }
 
-    func appendImageMarkdownToActiveNote(relPath: String) {
-        guard let idx = activeNoteIndex else { return }
-        let id = notes[idx].id
+    func appendImageMarkdown(relPath: String, to noteId: UUID) {
+        guard let idx = notes.firstIndex(where: { $0.id == noteId }) else { return }
         let current = notes[idx].content
         let prefix = current.isEmpty || current.hasSuffix("\n") ? "" : "\n"
         let updated = current + "\(prefix)![image](\(relPath))\n"
-        updateContent(for: id, newContent: updated)
-        flushSave(for: id)
+        updateContent(for: noteId, newContent: updated)
+        flushSave(for: noteId)
+    }
+
+    func appendImageMarkdownToActiveNote(relPath: String) {
+        guard let idx = activeNoteIndex else { return }
+        appendImageMarkdown(relPath: relPath, to: notes[idx].id)
     }
 
     func pickAndInsertImage() {
@@ -805,8 +1058,11 @@ final class MemoStore: ObservableObject {
 // MARK: - Native NSTextView with Clipboard Paste & Drag-and-Drop Image Support
 
 final class MemoNSTextView: NSTextView {
-    var onPasteImage: ((NSImage) -> String?)?
+    var activeNoteId: UUID?
+    var onPasteImageAsync: ((NSImage, @escaping @MainActor (String?) -> Void) -> Void)?
+    var onPasteImageDataAsync: ((Data, @escaping @MainActor (String?) -> Void) -> Void)?
     var onDropImageFile: ((URL) -> String?)?
+    var onFallbackAppendToNote: ((UUID, String) -> Void)?
 
     override func paste(_ sender: Any?) {
         let pb = NSPasteboard.general
@@ -820,15 +1076,34 @@ final class MemoNSTextView: NSTextView {
             }
             if inserted { return }
         }
-        // Handle direct clipboard image data (including screenshots & browser "Copy Image")
+        // Handle direct clipboard image data asynchronously on background queue with 4096px downscaling
+        let expectedNoteId = activeNoteId
+        if let rawData = pb.data(forType: .png) ?? pb.data(forType: .tiff),
+           let onPasteImageDataAsync = onPasteImageDataAsync {
+            onPasteImageDataAsync(rawData) { [weak self] rel in
+                guard let self = self, let rel = rel else { return }
+                if let expected = expectedNoteId, self.activeNoteId != expected {
+                    self.onFallbackAppendToNote?(expected, rel)
+                } else {
+                    self.insertImageMarkdown(rel)
+                }
+            }
+            return
+        }
         let hasExplicitImageData = pb.data(forType: .png) != nil || pb.data(forType: .tiff) != nil
         if hasExplicitImageData,
            let images = pb.readObjects(forClasses: [NSImage.self], options: nil) as? [NSImage],
-           let img = images.first {
-            if let rel = onPasteImage?(img) {
-                insertImageMarkdown(rel)
-                return
+           let img = images.first,
+           let onPasteImageAsync = onPasteImageAsync {
+            onPasteImageAsync(img) { [weak self] rel in
+                guard let self = self, let rel = rel else { return }
+                if let expected = expectedNoteId, self.activeNoteId != expected {
+                    self.onFallbackAppendToNote?(expected, rel)
+                } else {
+                    self.insertImageMarkdown(rel)
+                }
             }
+            return
         }
         super.paste(sender)
     }
@@ -845,12 +1120,19 @@ final class MemoNSTextView: NSTextView {
             }
             if inserted { return true }
         }
+        let expectedNoteId = activeNoteId
         if let images = pb.readObjects(forClasses: [NSImage.self], options: nil) as? [NSImage],
-           let img = images.first {
-            if let rel = onPasteImage?(img) {
-                insertImageMarkdown(rel)
-                return true
+           let img = images.first,
+           let onPasteImageAsync = onPasteImageAsync {
+            onPasteImageAsync(img) { [weak self] rel in
+                guard let self = self, let rel = rel else { return }
+                if let expected = expectedNoteId, self.activeNoteId != expected {
+                    self.onFallbackAppendToNote?(expected, rel)
+                } else {
+                    self.insertImageMarkdown(rel)
+                }
             }
+            return true
         }
         return super.performDragOperation(sender)
     }
@@ -871,8 +1153,10 @@ struct MemoSheetEditor: NSViewRepresentable {
     @Binding var text: String
     var fontSize: CGFloat
     var palette: ArcticPalette
-    var onSavePastedImage: (NSImage) -> String?
+    var onSavePastedImageAsync: (NSImage, @escaping @MainActor (String?) -> Void) -> Void
+    var onSavePastedImageDataAsync: (Data, @escaping @MainActor (String?) -> Void) -> Void
     var onSaveDroppedFile: (URL) -> String?
+    var onFallbackAppendToNote: (UUID, String) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -903,8 +1187,11 @@ struct MemoSheetEditor: NSViewRepresentable {
         tv.autoresizingMask = [.width]
         tv.textContainer?.widthTracksTextView = true
         tv.registerForDraggedTypes([.fileURL, .png, .tiff])
-        tv.onPasteImage = onSavePastedImage
+        tv.activeNoteId = noteId
+        tv.onPasteImageAsync = onSavePastedImageAsync
+        tv.onPasteImageDataAsync = onSavePastedImageDataAsync
         tv.onDropImageFile = onSaveDroppedFile
+        tv.onFallbackAppendToNote = onFallbackAppendToNote
         tv.delegate = context.coordinator
 
         context.coordinator.activeNoteId = noteId
@@ -923,8 +1210,11 @@ struct MemoSheetEditor: NSViewRepresentable {
         guard let tv = scroll.documentView as? MemoNSTextView else { return }
         tv.backgroundColor = palette.sheetNSBg
         tv.insertionPointColor = palette.accentNS
-        tv.onPasteImage = onSavePastedImage
+        tv.activeNoteId = noteId
+        tv.onPasteImageAsync = onSavePastedImageAsync
+        tv.onPasteImageDataAsync = onSavePastedImageDataAsync
         tv.onDropImageFile = onSaveDroppedFile
+        tv.onFallbackAppendToNote = onFallbackAppendToNote
 
         let noteChanged = coord.activeNoteId != noteId
         let styleChanged = coord.lastFontSize != fontSize || coord.lastIsDark != palette.isDark
@@ -1146,14 +1436,14 @@ struct MemoCraftRootView: View {
 
             // Theme & Language compact menu
             Menu {
-                Section("Appearance") {
+                Section(L.t("appearance")) {
                     Picker("", selection: $store.appearance) {
                         Text(L.t("theme_system")).tag(AppearancePref.system)
                         Text(L.t("theme_light")).tag(AppearancePref.light)
                         Text(L.t("theme_dark")).tag(AppearancePref.dark)
                     }
                 }
-                Section("Language") {
+                Section(L.t("language")) {
                     Picker("", selection: $store.language) {
                         ForEach(AppLang.allCases) { lang in
                             Text(lang.label).tag(lang)
@@ -1275,7 +1565,7 @@ struct MemoCraftRootView: View {
                     Image(systemName: "tag")
                         .font(.system(size: 10.5))
                         .foregroundColor(palette.accent)
-                    Text("Tags")
+                    Text(L.t("tags"))
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundColor(palette.textPrimary)
                     Text("\(store.allTags.count)")
@@ -1573,8 +1863,10 @@ struct MemoCraftRootView: View {
                         text: binding,
                         fontSize: store.fontSize,
                         palette: palette,
-                        onSavePastedImage: { img in store.saveImageAttachment(img) },
-                        onSaveDroppedFile: { url in store.saveImageAttachment(from: url) }
+                        onSavePastedImageAsync: { img, done in store.saveImageAttachmentAsync(img, completion: done) },
+                        onSavePastedImageDataAsync: { data, done in store.saveImageDataAsync(data, completion: done) },
+                        onSaveDroppedFile: { url in store.saveImageAttachment(from: url) },
+                        onFallbackAppendToNote: { targetId, rel in store.appendImageMarkdown(relPath: rel, to: targetId) }
                     )
 
                     let imgs = store.notes[idx].imagePaths
@@ -1779,6 +2071,14 @@ struct MemoCraftApp: App {
     }
 }
 
+@inline(__always)
+func requireCheck(_ cond: @autoclosure () -> Bool, _ msg: String) {
+    if !cond() {
+        fputs("SELF-TEST FAIL: \(msg)\n", stderr)
+        exit(1)
+    }
+}
+
 @main
 enum MemoCraftEntry {
     static func main() {
@@ -1800,13 +2100,110 @@ enum MemoCraftEntry {
                 let relImg = s.saveImageAttachment(testImg)!
                 let n = s.createNewNote(initialContent: "# Test Note\nHello #malamute #测试\n![image](\(relImg))\n")
                 s.flushSave(for: n.id)
-                assert(n.title == "Test Note")
-                assert(n.tags.contains("malamute") && n.tags.contains("测试"))
-                assert(n.imagePaths == [relImg])
-                assert(FileManager.default.fileExists(atPath: s.resolveImageURL(relImg).path))
+                requireCheck(n.title == "Test Note", "title mismatch")
+                requireCheck(n.tags.contains("malamute") && n.tags.contains("测试"), "tags mismatch")
+                requireCheck(n.imagePaths == [relImg], "imagePaths mismatch")
+                requireCheck(FileManager.default.fileExists(atPath: s.resolveImageURL(relImg).path), "image file missing on disk")
                 let diskText = try? String(contentsOf: tmp.appendingPathComponent(n.filename), encoding: .utf8)
-                assert(diskText == n.content)
-                print("SELF-TEST PASS: title=\(n.title), tags=\(n.tags), images=\(n.imagePaths), saved_bytes=\(diskText?.count ?? 0)")
+                requireCheck(diskText == n.content, "diskText mismatch")
+
+                // P0-1: Attachment path traversal & symlink must be blocked
+                let victimURL = tmp.appendingPathComponent("note.md")
+                try? "# Victim\nKeep me safe\n".write(to: victimURL, atomically: true, encoding: .utf8)
+                requireCheck(s.resolveSafeAttachmentURL("attachments/../note.md") == nil, "traversal attachments/../note.md must be blocked")
+                requireCheck(s.resolveSafeAttachmentURL("attachments/sub/file.png") == nil, "nested attachment path must be blocked")
+                requireCheck(s.resolveSafeAttachmentURL(relImg) != nil, "valid attachment path should resolve")
+                let symURL = s.attachmentsDir.appendingPathComponent("sym.png")
+                try? FileManager.default.createSymbolicLink(at: symURL, withDestinationURL: victimURL)
+                requireCheck(s.resolveSafeAttachmentURL("attachments/sym.png") == nil, "symlink attachment must be blocked")
+                requireCheck(s.resolveSafeImageURL("attachments/sym.png") == nil, "symlink image must be blocked")
+                requireCheck(FileManager.default.fileExists(atPath: victimURL.path), "victim note.md must remain intact")
+
+                // P0-2a: Non-dirty note must NOT overwrite external edits on disk when switching notes or flushing
+                let extContent = "# External Edit\nUpdated outside MemoCraft\n"
+                let extNoteURL = tmp.appendingPathComponent(n.filename)
+                try? extContent.write(to: extNoteURL, atomically: true, encoding: .utf8)
+                requireCheck(!s.dirtyNoteIds.contains(n.id), "clean note should not be marked dirty")
+                let n2 = s.createNewNote(initialContent: "# Second Note\nClean switch target\n")
+                s.selectedNoteId = n.id
+                s.selectedNoteId = n2.id
+                s.flushAll()
+                let afterSwitch = try? String(contentsOf: extNoteURL, encoding: .utf8)
+                requireCheck(afterSwitch == extContent, "non-dirty note must not overwrite external disk edit")
+
+                // P0-2b: Dirty note with newer external mtime creates conflict backup before writing
+                let conflictDir = tmp.appendingPathComponent("conflict-case")
+                try? FileManager.default.createDirectory(at: conflictDir, withIntermediateDirectories: true)
+                let cFile = conflictDir.appendingPathComponent("\(UUID().uuidString).md")
+                try? "# Original\nInitial\n".write(to: cFile, atomically: true, encoding: .utf8)
+                let s2 = MemoStore(customDir: conflictDir)
+                requireCheck(s2.notes.count == 1, "expected 1 loaded note in conflictDir")
+                let loadedId = s2.notes[0].id
+                let newerExt = "# External Newer\nEdited externally\n"
+                try? newerExt.write(to: cFile, atomically: true, encoding: .utf8)
+                try? FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(5)], ofItemAtPath: cFile.path)
+                s2.updateContent(for: loadedId, newContent: "# In-App Edit\nLocal change\n")
+                s2.flushSave(for: loadedId)
+                let mainAfter = try? String(contentsOf: cFile, encoding: .utf8)
+                requireCheck(mainAfter == "# In-App Edit\nLocal change\n", "in-app edit should be written")
+                let dirItems = (try? FileManager.default.contentsOfDirectory(atPath: conflictDir.path)) ?? []
+                let backups = dirItems.filter { $0.contains(".conflict-") && $0.hasSuffix(".md") }
+                requireCheck(backups.count == 1, "conflict backup should be created")
+                if let bName = backups.first {
+                    let bText = try? String(contentsOf: conflictDir.appendingPathComponent(bName), encoding: .utf8)
+                    requireCheck(bText == newerExt, "conflict backup must preserve external content")
+                }
+
+                // P1-1: Failed save preserves dirty state & error even when another note saves successfully
+                let lockedDir = tmp.appendingPathComponent("locked-case")
+                let s3 = MemoStore(customDir: lockedDir)
+                let failNote = s3.createNewNote(initialContent: "# Note A\n")
+                let okNote = s3.createNewNote(initialContent: "# Note B\n")
+                s3.flushAll()
+                let failFile = lockedDir.appendingPathComponent(failNote.filename)
+                try? FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: failFile.path)
+                try? FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: lockedDir.path)
+                defer {
+                    try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: lockedDir.path)
+                    try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: failFile.path)
+                }
+                s3.updateContent(for: failNote.id, newContent: "# Note A modified\n")
+                s3.flushSave(for: failNote.id)
+                requireCheck(s3.dirtyNoteIds.contains(failNote.id), "failed save must keep note dirty")
+                requireCheck(s3.saveErrors[failNote.id] != nil, "failed save must keep per-note error")
+                // Delete failure must keep note in memory
+                s3.deletePermanently(failNote.id)
+                requireCheck(s3.notes.contains(where: { $0.id == failNote.id }), "failed trashItem must keep note in list")
+                // Restore write permission for lockedDir so Note B saves cleanly, verify Note A error remains
+                try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: lockedDir.path)
+                s3.updateContent(for: okNote.id, newContent: "# Note B modified\n")
+                s3.flushSave(for: okNote.id)
+                requireCheck(!s3.dirtyNoteIds.contains(okNote.id), "Note B save should succeed")
+                requireCheck(s3.dirtyNoteIds.contains(failNote.id), "Note B success must not clear Note A dirty state")
+                requireCheck(s3.saveErrors[failNote.id] != nil, "Note B success must not clear Note A error")
+                requireCheck(s3.saveError != nil, "aggregate saveError must remain visible")
+
+                // P1-2: Large image downscales to max 4096px without TIFF intermediate
+                if let bigCtx = CGContext(
+                    data: nil,
+                    width: 4400,
+                    height: 2200,
+                    bitsPerComponent: 8,
+                    bytesPerRow: 0,
+                    space: CGColorSpaceCreateDeviceRGB(),
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                ), let bigCG = bigCtx.makeImage(),
+                   let pngData = MemoStore.resizeAndEncodePNG(cgImage: bigCG, maxPixel: 4096),
+                   let outSrc = CGImageSourceCreateWithData(pngData as CFData, nil),
+                   let props = CGImageSourceCopyPropertiesAtIndex(outSrc, 0, nil) as? [CFString: Any] {
+                    let pw = (props[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue ?? 0
+                    let ph = (props[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue ?? 0
+                    requireCheck(pw == 4096 && ph == 2048, "large image must downscale proportionally to max 4096px (got \(pw)x\(ph))")
+                } else {
+                    requireCheck(false, "failed to test large image downscaling")
+                }
+
+                print("SELF-TEST PASS: v\(MEMOCRAFT_VERSION), title=\(n.title), tags=\(n.tags), images=\(n.imagePaths), saved_bytes=\(diskText?.count ?? 0)")
             }
             return
         }
